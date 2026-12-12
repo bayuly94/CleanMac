@@ -93,12 +93,37 @@ final class AppState: ObservableObject {
     func startIfNeeded() {
         guard !didStart else { return }
         didStart = true
+        if DemoMode.isEnabled {
+            loadDemo()
+            return
+        }
         if settings.scanOnLaunch {
             rescan()
         }
     }
 
+    /// Loads privacy-safe sample data for documentation screenshots.
+    private func loadDemo() {
+        scanTask?.cancel()
+        scanning = false
+        cleaning = false
+        showConfirm = false
+        search = ""
+        activeCategory = nil
+        lastReport = nil
+        items = DemoMode.items()
+        selected = DemoMode.selectedIDs
+        disk = DemoMode.disk
+        progress = 1
+        status = "\(items.count) rekomendasi ditemukan"
+    }
+
     func rescan() {
+        if DemoMode.isEnabled {
+            loadDemo()
+            return
+        }
+
         scanTask?.cancel()
 
         items = []
@@ -200,6 +225,12 @@ final class AppState: ObservableObject {
         let chosen = selectedItems
         guard !chosen.isEmpty, !cleaning else { return }
 
+        if DemoMode.isEnabled {
+            showConfirm = false
+            status = "Mode demo • pembersihan dinonaktifkan"
+            return
+        }
+
         showConfirm = false
         cleaning = true
         cleanStatus = "Menyiapkan…"
@@ -227,6 +258,7 @@ final class AppState: ObservableObject {
     // MARK: - Finder
 
     func reveal(_ item: CleanItem) {
+        guard !DemoMode.isEnabled else { return }
         switch item.action {
         case .trash(let urls), .delete(let urls):
             if let url = urls.first {

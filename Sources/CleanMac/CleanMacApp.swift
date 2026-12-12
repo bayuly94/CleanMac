@@ -34,6 +34,7 @@ struct CleanMacApp: App {
                 .environmentObject(settings)
                 .environmentObject(login)
                 .frame(minWidth: 1020, minHeight: 620)
+                .preferredColorScheme(DemoMode.forceLightAppearance ? .light : nil)
         }
         .defaultSize(width: 1200, height: 720)
         .windowResizability(.contentMinSize)

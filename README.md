@@ -5,7 +5,13 @@ dipakai, lalu membersihkannya dengan aman. Tampilan dibuat mirip Finder: sidebar
 kategori, tabel dengan kolom yang bisa diklik untuk sorting, toolbar, dan status
 bar di bawah.
 
-![macOS 14+](https://img.shields.io/badge/macOS-14%2B-blue) ![Swift](https://img.shields.io/badge/Swift-5.9%2B-orange)
+![macOS 14+](https://img.shields.io/badge/macOS-14%2B-blue) ![Swift](https://img.shields.io/badge/Swift-5.9%2B-orange) ![Lisensi](https://img.shields.io/badge/lisensi-MIT-green)
+
+<p align="center">
+  <img src="docs/screenshots/main.png" width="900" alt="Daftar rekomendasi CleanMac dengan sidebar kategori dan tabel yang bisa diurutkan">
+</p>
+
+<p align="center"><em>Semua nama proyek dan file di screenshot adalah data dummy.</em></p>
 
 ## Fitur
 
@@ -32,6 +38,14 @@ bar di bawah.
 - **Aman secara default** — item dipindahkan ke **Trash**, bukan dihapus
   permanen. Hapus permanen harus diaktifkan manual di Pengaturan.
 - **Lokal sepenuhnya** — tidak ada network request, telemetry, atau upload.
+
+## Tampilan
+
+<p align="center">
+  <img src="docs/screenshots/confirm.png" width="820" alt="Konfirmasi pembersihan dengan ringkasan per kategori">
+</p>
+
+<p align="center"><em>Ringkasan sebelum item dipindahkan ke Trash.</em></p>
 
 ## Build & Jalankan
 
@@ -102,6 +116,7 @@ Sources/CleanMac/
   Components.swift       # sidebar, header kolom, baris tabel
   Sheets.swift           # konfirmasi, overlay, banner hasil
   SettingsView.swift     # form pengaturan
+  DemoData.swift         # data dummy untuk screenshot (--demo)
 ```
 
 ### Debug scan
@@ -113,6 +128,16 @@ Untuk smoke test tanpa membuka UI:
 ```
 
 App memindai lalu menulis hasil JSON dan keluar otomatis.
+
+### Mode demo (screenshot)
+
+```bash
+./build/CleanMac.app/Contents/MacOS/CleanMac --demo --light
+```
+
+Memuat daftar dummy tanpa memindai folder asli, memakai info disk palsu, dan
+menonaktifkan pembersihan. Flag `--light` memaksa tampilan terang agar
+screenshot konsisten.
 
 ## Lisensi
 
