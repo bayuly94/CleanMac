@@ -31,7 +31,7 @@ struct Scanner: Sendable {
                 }
 
                 func measure(_ candidates: [Candidate],
-                             chunk: Int = 3,
+                             chunk: Int = 6,
                              from: Double,
                              to: Double,
                              label: String) async {
