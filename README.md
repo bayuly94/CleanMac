@@ -68,9 +68,8 @@ UNIVERSAL=0 ./build.sh                       # arm64 saja, lebih cepat
 VERSION=1.2.3 BUILD_NUMBER=7 ./build.sh      # stamp versi bundle
 ```
 
-Build default menghasilkan binary universal (arm64 + x86_64). Setiap push ke
-`main` dan pull request dijalankan lewat GitHub Actions (`.github/workflows/ci.yml`),
-dan tag `v*` otomatis membuat release zip di `release.yml`.
+Build default menghasilkan binary universal (arm64 + x86_64). Semua build dan
+test dijalankan lokal; repo ini tidak memakai GitHub Actions.
 
 Bisa juga langsung dari SwiftPM untuk pengembangan:
 
