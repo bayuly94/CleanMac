@@ -377,6 +377,9 @@ final class AppState: ObservableObject {
             return
         }
 
+        // Never let a background refresh replace the list mid-cleanup.
+        if scanning { cancelScan() }
+
         showConfirm = false
         cleaning = true
         cleanStatus = "Menyiapkan…"
@@ -405,6 +408,8 @@ final class AppState: ObservableObject {
     /// Empties Trash after a run that only moved items there.
     func emptyTrashNow() {
         guard !cleaning, !DemoMode.isEnabled else { return }
+
+        if scanning { cancelScan() }
 
         let existing = items.first { $0.category == .trash }
         let item = CleanItem(
