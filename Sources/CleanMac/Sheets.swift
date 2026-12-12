@@ -11,7 +11,7 @@ struct ReportBanner: View {
                 .foregroundStyle(report.hasFailures ? Color.orange : Color.green)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(report.hasFailures ? "Selesai dengan catatan" : "Pembersihan selesai")
+                Text(title)
                     .font(.system(size: 11.5, weight: .semibold))
                 Text(summary)
                     .font(.system(size: 10))
@@ -31,6 +31,14 @@ struct ReportBanner: View {
 
             Spacer()
 
+            if report.usedTrash {
+                Button("Kosongkan Trash") { state.emptyTrashNow() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(state.cleaning)
+                    .help("Hapus permanen item yang baru dipindahkan ke Trash")
+            }
+
             Button { state.lastReport = nil } label: {
                 Image(systemName: "xmark")
             }
@@ -44,8 +52,28 @@ struct ReportBanner: View {
         )
     }
 
+    private var title: String {
+        if report.hasFailures { return "Selesai dengan catatan" }
+        if report.usedTrash && report.freed == 0 { return "Item dipindahkan ke Trash" }
+        return "Pembersihan selesai"
+    }
+
     private var summary: String {
-        var text = "\(report.itemCount) item • \(report.freedText) dibebaskan"
+        var parts: [String] = []
+        if report.trashedCount > 0 {
+            parts.append("\(report.trashedCount) item • \(report.trashedText) dipindahkan ke Trash")
+        }
+        if report.freed > 0 {
+            parts.append("\(report.freedText) dibebaskan")
+        }
+        if parts.isEmpty {
+            parts.append("\(report.itemCount) item dibersihkan")
+        }
+
+        var text = parts.joined(separator: " • ")
+        if report.usedTrash {
+            text += " • Kosongkan Trash untuk membebaskan ruang"
+        }
         if report.hasFailures {
             text += " • \(report.failures.count) gagal"
         }
@@ -94,7 +122,7 @@ struct ConfirmSheet: View {
                         .font(.system(size: 16, weight: .bold))
                     Text(settings.permanentDelete
                          ? "Item akan dihapus permanen. Tindakan ini tidak bisa dibatalkan."
-                         : "Item dipindahkan ke Trash, jadi masih bisa dipulihkan.")
+                         : "Item dipindahkan ke Trash, jadi masih bisa dipulihkan. Ruang disk baru bebas setelah Trash dikosongkan.")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }
@@ -118,11 +146,36 @@ struct ConfirmSheet: View {
                                 .foregroundStyle(.secondary)
                         }
                         .padding(.vertical, 6)
+
+                        // Show what is actually going so the confirmation has names,
+                        // not only category totals.
+                        ForEach(group.1.prefix(3)) { item in
+                            HStack(spacing: 8) {
+                                Text(item.name)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                Spacer()
+                                Text(item.sizeText)
+                                    .font(.system(size: 9.5, design: .monospaced))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(.leading, 26)
+                            .padding(.bottom, 2)
+                        }
+                        if group.1.count > 3 {
+                            Text("dan \(group.1.count - 3) item lainnya")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.tertiary)
+                                .padding(.leading, 26)
+                                .padding(.bottom, 2)
+                        }
+
                         Divider()
                     }
                 }
             }
-            .frame(maxHeight: 230)
+            .frame(maxHeight: 260)
 
             if state.selectedCautionCount > 0 {
                 Label("\(state.selectedCautionCount) item ditandai \"Periksa\". Pastikan kamu tidak membutuhkannya.",
@@ -141,7 +194,7 @@ struct ConfirmSheet: View {
             HStack(spacing: 10) {
                 Text(ByteCount.format(state.selectedSize))
                     .font(.system(size: 13, weight: .semibold))
-                Text("akan dibebaskan")
+                Text(settings.permanentDelete ? "akan dihapus permanen" : "akan dipindahkan ke Trash")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
 

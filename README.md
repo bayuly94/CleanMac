@@ -30,13 +30,20 @@ bar di bawah.
 - **Trash** — kosongkan Trash langsung dari app.
 - **Sorting ala Finder** — klik header **Nama**, **Tanggal Diubah**, atau
   **Ukuran** untuk sorting; klik lagi untuk membalik urutan.
-- **Pilih dengan checkbox** — item "Aman" otomatis tercentang. Ada aksi
-  "Pilih semua yang aman", "Pilih semua yang terlihat", dan "Batalkan".
+- **Pilih dengan checkbox** — item "Aman" bisa dipilih otomatis lewat
+  Pengaturan. Aksi "Pilih semua yang aman", "Pilih semua yang terlihat", dan
+  "Batalkan" tersedia, plus keyboard: panah atas/bawah untuk berpindah baris,
+  Space untuk memilih, ⌘A untuk memilih semua.
+- **Hasil pemindaian di-cache** — daftar terakhir langsung tampil saat app
+  dibuka, lalu diperbarui di latar belakang tanpa mengosongkan layar.
+- **Pemindaian bisa dihentikan** — tombol ✕ di toolbar atau ⌘. menghentikan
+  semua proses `du`/`find` yang sedang berjalan.
 - **Auto start** — opsi **Jalankan CleanMac saat login** hanya ada di
   **Pengaturan** (⌘,). App menulis LaunchAgent di
   `~/Library/LaunchAgents/com.bayu.cleanmac.loginitem.plist`.
 - **Aman secara default** — item dipindahkan ke **Trash**, bukan dihapus
-  permanen. Hapus permanen harus diaktifkan manual di Pengaturan.
+  permanen. Banner hasil menawarkan **Kosongkan Trash** karena ruang disk baru
+  benar-benar bebas setelah Trash dikosongkan.
 - **Lokal sepenuhnya** — tidak ada network request, telemetry, atau upload.
 
 ## Tampilan
@@ -52,10 +59,18 @@ bar di bawah.
 Butuh Xcode 15+ / Swift 5.9+ (dites di macOS 27 dengan Xcode 27 / Swift 6.4).
 
 ```bash
-./build.sh run       # build release + bundle .app + buka
+./build.sh run       # build release universal + bundle .app + buka
 ./build.sh           # build saja -> build/CleanMac.app
 ./build.sh install   # salin ke /Applications lalu buka
+swift test           # unit test (path safety, sorting, snapshot, report)
+
+UNIVERSAL=0 ./build.sh                       # arm64 saja, lebih cepat
+VERSION=1.2.3 BUILD_NUMBER=7 ./build.sh      # stamp versi bundle
 ```
+
+Build default menghasilkan binary universal (arm64 + x86_64). Setiap push ke
+`main` dan pull request dijalankan lewat GitHub Actions (`.github/workflows/ci.yml`),
+dan tag `v*` otomatis membuat release zip di `release.yml`.
 
 Bisa juga langsung dari SwiftPM untuk pengembangan:
 
@@ -73,15 +88,17 @@ swift run
 2. Pilih kategori di sidebar atau lihat **Semua Rekomendasi**.
 3. Klik baris (atau checkbox) untuk memilih item. Header **Ukuran** mengurutkan
    dari yang terbesar.
-4. Klik **Bersihkan …** di toolbar, periksa ringkasan, lalu konfirmasi.
-5. Item dipindahkan ke Trash. Status bar menampilkan jumlah item dan ruang yang
-   dibebaskan.
+4. Klik **Bersihkan …** di toolbar, periksa ringkasan (termasuk nama item), lalu
+   konfirmasi.
+5. Item dipindahkan ke Trash. Banner hasil membedakan ukuran yang **benar-benar
+   dibebaskan** dari yang sekadar **dipindahkan ke Trash**, dan menyediakan
+   tombol **Kosongkan Trash**.
 
 ## Pengaturan
 
 - Jalankan CleanMac saat login.
 - Pindai otomatis saat app dibuka.
-- Pilih item "Aman" otomatis.
+- Pilih item "Aman" otomatis (default mati agar kamu sempat memeriksa daftar).
 - Hapus permanen tanpa lewat Trash.
 - Sertakan Docker / file besar & lama.
 - Kedalaman pemindaian folder proyek (2–8).
@@ -92,7 +109,9 @@ swift run
 
 Sebelum menghapus, `Cleaner` memvalidasi setiap path:
 
-- Harus berada di dalam folder home.
+- Harus berada di dalam folder home, atau di dalam folder proyek yang
+  ditambahkan sendiri (misalnya project di drive eksternal).
+- Folder proyek yang terlalu luas (`/`, `/Volumes`, `/Users`, home) ditolak.
 - Menolak path kritis seperti `~/Library`, `~/Library/Keychains`,
   `~/Library/Application Support`, `.ssh`, dan folder sistem lain.
 - Perintah Docker hanya dijalankan lewat executable `docker` dengan argumen
@@ -107,7 +126,8 @@ Sources/CleanMac/
   Models.swift           # CleanItem, kategori, safety, sort mode
   AppState.swift         # state, scanning, selection, cleaning
   AppSettings.swift      # preferensi UserDefaults
-  Scanner.swift          # orkestrasi scan + cache/Xcode/trash/file besar
+  Scanner.swift          # orkestrasi scan paralel + cache/Xcode/trash/file besar
+  ScanSnapshot.swift     # cache hasil scan di Application Support
   ProjectDiscovery.swift # pencarian artefak di folder proyek
   DockerScanner.swift    # parsing `docker system df`
   Cleaner.swift          # validasi path, Trash, Docker, simctl
@@ -117,6 +137,8 @@ Sources/CleanMac/
   Sheets.swift           # konfirmasi, overlay, banner hasil
   SettingsView.swift     # form pengaturan
   DemoData.swift         # data dummy untuk screenshot (--demo)
+Tests/CleanMacTests/
+  CleanMacTests.swift    # path safety, sorting, snapshot, report
 ```
 
 ### Debug scan

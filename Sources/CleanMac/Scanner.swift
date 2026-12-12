@@ -6,7 +6,7 @@ struct Scanner: Sendable {
     let includeLargeFiles: Bool
     let depth: Int
 
-    func scan() -> AsyncStream<ScanUpdate> {
+    func scan(controller: ScanController) -> AsyncStream<ScanUpdate> {
         AsyncStream(bufferingPolicy: .unbounded) { continuation in
             let roots = self.roots
             let depth = self.depth
@@ -14,111 +14,198 @@ struct Scanner: Sendable {
             let includeLargeFiles = self.includeLargeFiles
 
             let task = Task.detached(priority: .userInitiated) {
-                func emit(_ update: ScanUpdate) {
+                let emit: @Sendable (ScanUpdate) -> Void = { update in
                     continuation.yield(update)
                 }
-                func status(_ text: String, _ fraction: Double) {
-                    emit(ScanUpdate(status: text, fraction: fraction))
-                }
-                func makeItems(_ pairs: [(Candidate, Int64)]) {
-                    let items = pairs.compactMap { pair -> CleanItem? in
-                        guard pair.1 > 0 else { return nil }
-                        return pair.0.item(size: pair.1)
-                    }
-                    if !items.isEmpty {
-                        emit(ScanUpdate(items: items))
-                    }
-                }
+                let progress = ScanProgress(weights: [
+                    "caches": 0.28,
+                    "projects": 0.42,
+                    "rest": 0.30
+                ])
 
-                func measure(_ candidates: [Candidate],
-                             chunk: Int = 6,
-                             from: Double,
-                             to: Double,
-                             label: String) async {
-                    guard !candidates.isEmpty else { return }
-                    var index = 0
-                    var done = 0
-                    while index < candidates.count {
-                        if Task.isCancelled { return }
-                        let slice = Array(candidates[index..<min(index + chunk, candidates.count)])
-                        let pairs = await withTaskGroup(of: (Candidate, Int64).self) { group -> [(Candidate, Int64)] in
-                            for candidate in slice {
-                                group.addTask {
-                                    (candidate, DiskSize.bytes(at: candidate.url))
-                                }
-                            }
-                            var output: [(Candidate, Int64)] = []
-                            for await pair in group { output.append(pair) }
-                            return output
-                        }
-                        makeItems(pairs)
-                        index += slice.count
-                        done += slice.count
-                        let fraction = from + (to - from) * Double(done) / Double(candidates.count)
-                        emit(ScanUpdate(status: "\(label) \(done)/\(candidates.count)", fraction: fraction))
+                emit(ScanUpdate(status: "Mencari cache package manager…", fraction: 0.01))
+
+                // Package caches, project artifacts, and system caches are independent,
+                // so they run at the same time instead of one after another.
+                await withTaskGroup(of: Void.self) { group in
+                    group.addTask {
+                        await Self.scanPackageCaches(
+                            controller: controller, emit: emit, progress: progress
+                        )
+                    }
+                    group.addTask {
+                        await Self.scanProjectArtifacts(
+                            roots: roots, depth: depth,
+                            controller: controller, emit: emit, progress: progress
+                        )
+                    }
+                    group.addTask {
+                        await Self.scanSystemCaches(
+                            includeDocker: includeDocker,
+                            includeLargeFiles: includeLargeFiles,
+                            controller: controller, emit: emit, progress: progress
+                        )
                     }
                 }
 
-                // 1. Package manager caches
-                status("Mencari cache package manager…", 0.02)
-                let cacheCandidates = Self.cacheCandidates()
-                emit(ScanUpdate(status: "Menghitung ukuran cache…", fraction: 0.04))
-                await measure(cacheCandidates, from: 0.04, to: 0.24, label: "Cache package")
-
-                // 2. Project artifacts
-                status("Memindai artefak proyek…", 0.26)
-                let projectCandidates = ProjectDiscovery.artifacts(roots: roots, depth: depth)
-                if projectCandidates.isEmpty {
-                    emit(ScanUpdate(status: "Tidak ada artefak proyek ditemukan", fraction: 0.40))
-                } else {
-                    status("Menghitung ukuran \(projectCandidates.count) artefak proyek…", 0.28)
-                    await measure(projectCandidates, from: 0.28, to: 0.52, label: "Artefak proyek")
+                guard !controller.isCancelled, !Task.isCancelled else {
+                    continuation.finish()
+                    return
                 }
-
-                // 3. Xcode
-                status("Memeriksa Xcode & simulator…", 0.54)
-                let xcodeCandidates = Self.xcodeCandidates()
-                await measure(xcodeCandidates, from: 0.55, to: 0.66, label: "Xcode")
-                if let simulatorItem = Self.unavailableSimulatorsItem() {
-                    emit(ScanUpdate(items: [simulatorItem]))
-                }
-
-                // 4. App caches
-                status("Menghitung cache aplikasi…", 0.68)
-                let appCacheItems = Self.appCacheItems()
-                if !appCacheItems.isEmpty {
-                    emit(ScanUpdate(items: appCacheItems))
-                }
-
-                // 5. Trash
-                status("Memeriksa Trash…", 0.78)
-                if let trash = Self.trashItem() {
-                    emit(ScanUpdate(items: [trash]))
-                }
-
-                // 6. Large & old files
-                if includeLargeFiles {
-                    status("Mencari file besar & lama…", 0.82)
-                    let largeItems = Self.largeFileItems()
-                    if !largeItems.isEmpty {
-                        emit(ScanUpdate(items: largeItems))
-                    }
-                }
-
-                // 7. Docker
-                if includeDocker {
-                    status("Memeriksa Docker…", 0.90)
-                    let dockerItems = DockerScanner.scan()
-                    if !dockerItems.isEmpty {
-                        emit(ScanUpdate(items: dockerItems))
-                    }
-                }
-
-                guard !Task.isCancelled else { return }
                 emit(ScanUpdate(status: "Pemindaian selesai", fraction: 1.0, finished: true))
                 continuation.finish()
             }
-            continuation.onTermination = { _ in task.cancel() }
+
+            continuation.onTermination = { _ in
+                controller.cancel()
+                task.cancel()
+            }
+        }
+    }
+
+    // MARK: - Stages
+
+    private static func scanPackageCaches(
+        controller: ScanController,
+        emit: @escaping @Sendable (ScanUpdate) -> Void,
+        progress: ScanProgress
+    ) async {
+        let candidates = cacheCandidates()
+        guard !controller.isCancelled else { return }
+        let fraction = await progress.update("caches", 0.03)
+        emit(ScanUpdate(status: "Menghitung ukuran cache…", fraction: fraction))
+        await measure(
+            candidates, controller: controller, stage: "caches", label: "Cache package",
+            range: 0.05...1, emit: emit, progress: progress
+        )
+        _ = await progress.update("caches", 1)
+    }
+
+    private static func scanProjectArtifacts(
+        roots: [URL],
+        depth: Int,
+        controller: ScanController,
+        emit: @escaping @Sendable (ScanUpdate) -> Void,
+        progress: ScanProgress
+    ) async {
+        let start = await progress.update("projects", 0.03)
+        emit(ScanUpdate(status: "Memindai artefak proyek…", fraction: start))
+
+        let candidates = ProjectDiscovery.artifacts(roots: roots, depth: depth)
+        guard !controller.isCancelled else { return }
+
+        if candidates.isEmpty {
+            let fraction = await progress.update("projects", 1)
+            emit(ScanUpdate(status: "Tidak ada artefak proyek ditemukan", fraction: fraction))
+        } else {
+            let fraction = await progress.update("projects", 0.05)
+            emit(ScanUpdate(
+                status: "Menghitung ukuran \(candidates.count) artefak proyek…",
+                fraction: fraction
+            ))
+            await measure(
+                candidates, controller: controller, stage: "projects", label: "Artefak proyek",
+                range: 0.06...1, emit: emit, progress: progress
+            )
+            _ = await progress.update("projects", 1)
+        }
+    }
+
+    private static func scanSystemCaches(
+        includeDocker: Bool,
+        includeLargeFiles: Bool,
+        controller: ScanController,
+        emit: @escaping @Sendable (ScanUpdate) -> Void,
+        progress: ScanProgress
+    ) async {
+        var fraction = await progress.update("rest", 0.02)
+        emit(ScanUpdate(status: "Memeriksa Xcode & simulator…", fraction: fraction))
+
+        let xcodeCandidates = xcodeCandidates()
+        await measure(
+            xcodeCandidates, controller: controller, stage: "rest", label: "Xcode",
+            range: 0.04...0.45, emit: emit, progress: progress
+        )
+        if !controller.isCancelled,
+           let simulatorItem = unavailableSimulatorsItem(controller: controller) {
+            emit(ScanUpdate(items: [simulatorItem]))
+        }
+
+        fraction = await progress.update("rest", 0.5)
+        emit(ScanUpdate(status: "Menghitung cache aplikasi…", fraction: fraction))
+        if !controller.isCancelled {
+            let appItems = appCacheItems(controller: controller)
+            if !appItems.isEmpty { emit(ScanUpdate(items: appItems)) }
+        }
+
+        fraction = await progress.update("rest", 0.62)
+        emit(ScanUpdate(status: "Memeriksa Trash…", fraction: fraction))
+        if !controller.isCancelled, let trash = trashItem(controller: controller) {
+            emit(ScanUpdate(items: [trash]))
+        }
+
+        if includeLargeFiles {
+            fraction = await progress.update("rest", 0.70)
+            emit(ScanUpdate(status: "Mencari file besar & lama…", fraction: fraction))
+            if !controller.isCancelled {
+                let largeItems = largeFileItems(controller: controller)
+                if !largeItems.isEmpty { emit(ScanUpdate(items: largeItems)) }
+            }
+        }
+
+        if includeDocker {
+            fraction = await progress.update("rest", 0.88)
+            emit(ScanUpdate(status: "Memeriksa Docker…", fraction: fraction))
+            if !controller.isCancelled {
+                let dockerItems = DockerScanner.scan(controller: controller)
+                if !dockerItems.isEmpty { emit(ScanUpdate(items: dockerItems)) }
+            }
+        }
+
+        _ = await progress.update("rest", 1)
+    }
+
+    private static func measure(
+        _ candidates: [Candidate],
+        chunk: Int = 4,
+        controller: ScanController,
+        stage: String,
+        label: String,
+        range: ClosedRange<Double>,
+        emit: @escaping @Sendable (ScanUpdate) -> Void,
+        progress: ScanProgress
+    ) async {
+        guard !candidates.isEmpty else { return }
+        var index = 0
+
+        while index < candidates.count {
+            if controller.isCancelled || Task.isCancelled { return }
+
+            let slice = Array(candidates[index..<min(index + chunk, candidates.count)])
+            let pairs = await withTaskGroup(of: (Candidate, Int64).self) { group -> [(Candidate, Int64)] in
+                for candidate in slice {
+                    group.addTask {
+                        (candidate, DiskSize.bytes(at: candidate.url, controller: controller))
+                    }
+                }
+                var output: [(Candidate, Int64)] = []
+                for await pair in group { output.append(pair) }
+                return output
+            }
+
+            let items = pairs.compactMap { pair -> CleanItem? in
+                guard pair.1 > 0 else { return nil }
+                return pair.0.item(size: pair.1)
+            }
+            if !items.isEmpty {
+                emit(ScanUpdate(items: items))
+            }
+
+            index += slice.count
+            let done = Double(index) / Double(candidates.count)
+            let local = range.lowerBound + (range.upperBound - range.lowerBound) * done
+            let fraction = await progress.update(stage, local)
+            emit(ScanUpdate(status: "\(label) \(index)/\(candidates.count)", fraction: fraction))
         }
     }
 
@@ -229,8 +316,13 @@ struct Scanner: Sendable {
         return String(name[..<range.lowerBound])
     }
 
-    private static func unavailableSimulatorsItem() -> CleanItem? {
-        let result = Shell.run("/usr/bin/xcrun", ["simctl", "list", "devices", "unavailable", "-j"], timeout: 25)
+    private static func unavailableSimulatorsItem(controller: ScanController) -> CleanItem? {
+        let result = Shell.run(
+            "/usr/bin/xcrun",
+            ["simctl", "list", "devices", "unavailable", "-j"],
+            timeout: 25,
+            controller: controller
+        )
         guard result.succeeded,
               let data = result.stdout.data(using: .utf8),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -258,7 +350,7 @@ struct Scanner: Sendable {
 
     // MARK: - App caches
 
-    private static func appCacheItems() -> [CleanItem] {
+    private static func appCacheItems(controller: ScanController) -> [CleanItem] {
         let caches = Paths.inHome("Library/Caches")
         let excluded: Set<String> = [
             "com.bayu.cleanmac",
@@ -271,7 +363,7 @@ struct Scanner: Sendable {
             "pip"
         ]
 
-        let entries = DiskSize.childSizes(of: caches)
+        let entries = DiskSize.childSizes(of: caches, controller: controller)
             .filter { $0.size >= 200 * 1024 * 1024 }
             .filter { !excluded.contains($0.url.lastPathComponent) }
             .filter { !$0.url.lastPathComponent.hasPrefix("com.bayu.cleanmac") }
@@ -297,13 +389,13 @@ struct Scanner: Sendable {
 
     // MARK: - Trash
 
-    private static func trashItem() -> CleanItem? {
+    private static func trashItem(controller: ScanController) -> CleanItem? {
         let trash = Paths.inHome(".Trash")
         guard let children = try? FileManager.default.contentsOfDirectory(
             at: trash, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
         ), !children.isEmpty else { return nil }
 
-        let size = DiskSize.bytes(at: trash)
+        let size = DiskSize.bytes(at: trash, controller: controller)
         return CleanItem(
             id: "empty-trash",
             name: "Trash",
@@ -320,7 +412,7 @@ struct Scanner: Sendable {
 
     // MARK: - Large & old files
 
-    private static func largeFileItems() -> [CleanItem] {
+    private static func largeFileItems(controller: ScanController) -> [CleanItem] {
         let folders = ["Desktop", "Downloads", "Movies"].map { Paths.inHome($0) }
         var results: [CleanItem] = []
 
@@ -339,7 +431,7 @@ struct Scanner: Sendable {
                 "-size", "+307200k",
                 "-mtime", "+45",
                 "-print0"
-            ], timeout: 240)
+            ], timeout: 240, controller: controller)
 
             for path in result.stdout.split(separator: "\0") {
                 let url = URL(fileURLWithPath: String(path))

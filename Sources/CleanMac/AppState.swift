@@ -5,7 +5,9 @@ import AppKit
 final class AppState: ObservableObject {
     let settings: AppSettings
 
-    @Published var items: [CleanItem] = []
+    @Published var items: [CleanItem] = [] {
+        didSet { derivedRevision &+= 1 }
+    }
     @Published var selected: Set<String> = []
     @Published var scanning = false
     @Published var status = "Siap memindai"
@@ -17,9 +19,21 @@ final class AppState: ObservableObject {
     @Published var lastReport: CleanReport?
     @Published var showConfirm = false
     @Published var disk = DiskInfo.load()
+    @Published var scannedAt: Date?
+    @Published var usingCachedResults = false
+    @Published var focusedID: String?
 
     private var scanTask: Task<Void, Never>?
+    private var scanController: ScanController?
+    private var scanID = UUID()
     private var didStart = false
+
+    // Derived list cache: recomputing filters and sorts on every SwiftUI render
+    // showed up in profiles once the list grew past a few dozen rows.
+    private var derivedRevision = 0
+    private var cachedKey = ""
+    private var cachedVisible: [CleanItem] = []
+    private var cachedSorted: [CleanItem] = []
 
     init(settings: AppSettings) {
         self.settings = settings
@@ -28,11 +42,25 @@ final class AppState: ObservableObject {
     // MARK: - Derived data
 
     var visibleItems: [CleanItem] {
+        rebuildDerivedIfNeeded()
+        return cachedVisible
+    }
+
+    /// Flat, Finder-style list ordered by the active column sort.
+    var sortedItems: [CleanItem] {
+        rebuildDerivedIfNeeded()
+        return cachedSorted
+    }
+
+    private func rebuildDerivedIfNeeded() {
+        let query = search.trimmingCharacters(in: .whitespaces).lowercased()
+        let key = "\(derivedRevision)|\(activeCategory?.rawValue ?? "-")|\(settings.sortMode.rawValue)|\(query)"
+        guard key != cachedKey else { return }
+
         var list = items
         if let activeCategory {
             list = list.filter { $0.category == activeCategory }
         }
-        let query = search.trimmingCharacters(in: .whitespaces).lowercased()
         if !query.isEmpty {
             list = list.filter {
                 $0.name.lowercased().contains(query) ||
@@ -40,26 +68,16 @@ final class AppState: ObservableObject {
                 $0.note.lowercased().contains(query)
             }
         }
-        return list
+
+        cachedVisible = list
+        cachedSorted = settings.sortMode.sorted(list)
+        cachedKey = key
     }
 
-    /// Flat, Finder-style list ordered by the active column sort.
-    var sortedItems: [CleanItem] {
-        let list = visibleItems
-        switch settings.sortMode {
-        case .sizeDesc:
-            return list.sorted { $0.size > $1.size }
-        case .sizeAsc:
-            return list.sorted { $0.size < $1.size }
-        case .nameAsc:
-            return list.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-        case .nameDesc:
-            return list.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedDescending }
-        case .modifiedDesc:
-            return list.sorted { ($0.modified ?? .distantPast) > ($1.modified ?? .distantPast) }
-        case .modifiedAsc:
-            return list.sorted { ($0.modified ?? .distantPast) < ($1.modified ?? .distantPast) }
-        }
+    /// Called when the sort mode changes outside `items` (the column headers).
+    func refreshSortOrder() {
+        derivedRevision &+= 1
+        objectWillChange.send()
     }
 
     var selectedItems: [CleanItem] {
@@ -83,22 +101,22 @@ final class AppState: ObservableObject {
         return items.filter { $0.category == category }.count
     }
 
-    func size(in category: CleanCategory?) -> Int64 {
-        guard let category else { return totalSize }
-        return items.filter { $0.category == category }.reduce(0) { $0 + $1.size }
-    }
-
     // MARK: - Scanning
 
     func startIfNeeded() {
         guard !didStart else { return }
         didStart = true
+
         if DemoMode.isEnabled {
             loadDemo()
             return
         }
-        if settings.scanOnLaunch {
-            rescan()
+
+        let restored = restoreSnapshot()
+        let forcedDump = ProcessInfo.processInfo.arguments.contains("--dump-scan")
+        if settings.scanOnLaunch || forcedDump {
+            // Keep the restored list on screen while the fresh scan runs.
+            beginScan(clearExisting: !restored)
         }
     }
 
@@ -115,7 +133,30 @@ final class AppState: ObservableObject {
         selected = DemoMode.selectedIDs
         disk = DemoMode.disk
         progress = 1
+        scannedAt = Date()
+        usingCachedResults = false
+        focusedID = nil
         status = "\(items.count) rekomendasi ditemukan"
+    }
+
+    @discardableResult
+    private func restoreSnapshot() -> Bool {
+        guard let snapshot = SnapshotStore.load() else { return false }
+
+        items = snapshot.items
+        selected = []
+        disk = snapshot.disk
+        scannedAt = snapshot.scannedAt
+        usingCachedResults = true
+        progress = 1
+        status = "Menampilkan hasil pemindaian terakhir"
+
+        if settings.autoSelectSafe {
+            for item in items where item.safety == .safe {
+                selected.insert(item.id)
+            }
+        }
+        return true
     }
 
     func rescan() {
@@ -123,15 +164,48 @@ final class AppState: ObservableObject {
             loadDemo()
             return
         }
+        beginScan(clearExisting: true)
+    }
 
+    func cancelScan() {
+        guard scanning else { return }
+
+        // Invalidating the ID makes any late update from the old stream a no-op.
+        scanID = UUID()
+        scanController?.cancel()
+        scanController = nil
+        scanTask?.cancel()
+        scanTask = nil
+        scanning = false
+
+        if items.isEmpty {
+            status = "Pemindaian dihentikan"
+        } else {
+            status = "Pemindaian dihentikan • hasil sebelumnya tetap ditampilkan"
+        }
+    }
+
+    private func beginScan(clearExisting: Bool) {
+        scanController?.cancel()
         scanTask?.cancel()
 
-        items = []
-        selected = []
-        lastReport = nil
+        let id = UUID()
+        scanID = id
+        let controller = ScanController()
+        scanController = controller
+
+        if clearExisting {
+            items = []
+            selected = []
+            focusedID = nil
+            lastReport = nil
+            scannedAt = nil
+            usingCachedResults = false
+            progress = 0
+        }
+
         scanning = true
-        progress = 0
-        status = "Memulai pemindaian…"
+        status = clearExisting ? "Memulai pemindaian…" : "Memperbarui daftar di latar belakang…"
 
         let scanner = Scanner(
             roots: settings.rootURLs,
@@ -139,47 +213,98 @@ final class AppState: ObservableObject {
             includeLargeFiles: settings.includeLargeFiles,
             depth: settings.scanDepth
         )
-        let stream = scanner.scan()
+        let stream = scanner.scan(controller: controller)
 
         scanTask = Task { [weak self] in
             guard let self else { return }
+            var collected: [CleanItem] = []
             var seen = Set<String>()
+            var finishedNormally = false
 
             for await update in stream {
-                if Task.isCancelled { break }
+                guard self.scanID == id, !Task.isCancelled else { break }
+                if update.finished { finishedNormally = true }
 
-                if let newStatus = update.status { status = newStatus }
-                if let fraction = update.fraction { progress = fraction }
+                if let newStatus = update.status { self.status = newStatus }
+                if let fraction = update.fraction { self.progress = fraction }
 
                 if !update.items.isEmpty {
                     var fresh: [CleanItem] = []
                     for item in update.items where seen.insert(item.id).inserted {
                         fresh.append(item)
+                        collected.append(item)
                     }
-                    if !fresh.isEmpty {
-                        items.append(contentsOf: fresh)
-                        if settings.autoSelectSafe {
+
+                    if clearExisting && !fresh.isEmpty {
+                        self.items.append(contentsOf: fresh)
+                        if self.settings.autoSelectSafe {
                             for item in fresh where item.safety == .safe {
-                                selected.insert(item.id)
+                                self.selected.insert(item.id)
                             }
                         }
                     }
                 }
+            }
 
-                if update.finished {
-                    scanning = false
-                    status = "\(items.count) rekomendasi ditemukan"
-                    progress = 1
-                    disk = .load()
-                    dumpScanIfRequested()
+            guard self.scanID == id else { return }
+            self.scanning = false
+            self.scanController = nil
+
+            // The stream's onTermination cancels the controller even after a normal
+            // finish, so only the explicit finished flag can tell the two apart.
+            let cancelled = !finishedNormally && (Task.isCancelled || controller.isCancelled)
+            if cancelled {
+                if self.items.isEmpty {
+                    self.status = "Pemindaian dihentikan"
+                } else {
+                    self.status = "Pemindaian dihentikan • hasil sebelumnya tetap ditampilkan"
+                }
+                return
+            }
+
+            if clearExisting {
+                self.items = collected
+            } else {
+                let previousSelection = self.selected
+                self.items = collected
+                self.selected = previousSelection.intersection(Set(collected.map(\.id)))
+                if self.settings.autoSelectSafe {
+                    for item in collected where item.safety == .safe {
+                        self.selected.insert(item.id)
+                    }
+                }
+                if let focused = self.focusedID,
+                   !collected.contains(where: { $0.id == focused }) {
+                    self.focusedID = nil
                 }
             }
 
-            scanning = false
-            if items.isEmpty {
-                status = "Tidak ada yang perlu dibersihkan"
+            self.progress = 1
+            self.scannedAt = Date()
+            self.usingCachedResults = false
+            self.disk = .load()
+            self.persistSnapshot()
+            self.dumpScanIfRequested()
+
+            if self.items.isEmpty {
+                self.status = "Tidak ada yang perlu dibersihkan"
+            } else {
+                self.status = "\(self.items.count) rekomendasi ditemukan"
             }
         }
+    }
+
+    private func persistSnapshot() {
+        guard !DemoMode.isEnabled else { return }
+        guard !items.isEmpty else {
+            SnapshotStore.clear()
+            return
+        }
+        SnapshotStore.save(ScanSnapshot(
+            scannedAt: scannedAt ?? Date(),
+            items: items,
+            disk: disk
+        ))
     }
 
     // MARK: - Selection
@@ -219,6 +344,27 @@ final class AppState: ObservableObject {
         selected.removeAll()
     }
 
+    // MARK: - Keyboard focus
+
+    func focusNext(_ offset: Int) {
+        let list = sortedItems
+        guard !list.isEmpty else { return }
+
+        if let id = focusedID,
+           let index = list.firstIndex(where: { $0.id == id }) {
+            let next = min(max(index + offset, 0), list.count - 1)
+            focusedID = list[next].id
+        } else {
+            focusedID = offset < 0 ? list.last?.id : list.first?.id
+        }
+    }
+
+    func toggleFocused() {
+        guard let id = focusedID,
+              let item = items.first(where: { $0.id == id }) else { return }
+        toggle(item)
+    }
+
     // MARK: - Cleaning
 
     func cleanSelected() {
@@ -235,9 +381,14 @@ final class AppState: ObservableObject {
         cleaning = true
         cleanStatus = "Menyiapkan…"
         let permanent = settings.permanentDelete
+        let roots = settings.rootURLs
 
         Task {
-            let report = await Cleaner.clean(items: chosen, permanent: permanent) { message in
+            let report = await Cleaner.clean(
+                items: chosen,
+                permanent: permanent,
+                allowedRoots: roots
+            ) { message in
                 self.cleanStatus = message
             }
 
@@ -246,13 +397,82 @@ final class AppState: ObservableObject {
             selected.subtract(report.removedIDs)
             cleaning = false
             disk = .load()
+            persistSnapshot()
+            status = Self.cleanSummary(report)
+        }
+    }
+
+    /// Empties Trash after a run that only moved items there.
+    func emptyTrashNow() {
+        guard !cleaning, !DemoMode.isEnabled else { return }
+
+        let existing = items.first { $0.category == .trash }
+        let item = CleanItem(
+            id: existing?.id ?? "empty-trash",
+            name: "Trash",
+            path: "~/.Trash",
+            note: "Dikosongkan permanen",
+            category: .trash,
+            safety: .caution,
+            size: existing?.size ?? 0,
+            modified: nil,
+            symbol: "trash.fill",
+            action: .emptyTrash
+        )
+
+        cleaning = true
+        cleanStatus = "Mengosongkan Trash…"
+
+        Task {
+            let report = await Cleaner.clean(items: [item], permanent: true) { message in
+                self.cleanStatus = message
+            }
+
+            items.removeAll { $0.category == .trash }
+            selected.subtract(report.removedIDs)
+
+            if var merged = lastReport {
+                merged.freed += report.freed
+                merged.removedIDs.formUnion(report.removedIDs)
+                merged.failures.append(contentsOf: report.failures)
+                // The trashed items are no longer recoverable, so the banner should
+                // stop offering "Kosongkan Trash".
+                merged.trashedCount = 0
+                merged.trashedSize = 0
+                lastReport = merged
+            } else {
+                lastReport = report
+            }
+
+            cleaning = false
+            disk = .load()
+            persistSnapshot()
 
             if report.hasFailures {
-                status = "Selesai dengan \(report.failures.count) masalah"
+                status = "Trash belum kosong sepenuhnya"
             } else {
-                status = "Selesai • \(report.freedText) dibebaskan"
+                status = "Trash dikosongkan • \(report.freedText) dibebaskan"
             }
         }
+    }
+
+    private static func cleanSummary(_ report: CleanReport) -> String {
+        var parts: [String] = []
+        if report.trashedCount > 0 {
+            parts.append("\(report.trashedCount) item • \(report.trashedText) dipindahkan ke Trash")
+        }
+        if report.freed > 0 {
+            parts.append("\(report.freedText) dibebaskan")
+        }
+        if parts.isEmpty {
+            parts.append("\(report.itemCount) item dibersihkan")
+        }
+
+        var text = "Selesai • " + parts.joined(separator: " • ")
+        if report.hasFailures {
+            text += " • \(report.failures.count) gagal"
+        }
+        return text
     }
 
     // MARK: - Finder

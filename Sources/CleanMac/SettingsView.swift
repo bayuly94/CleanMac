@@ -6,6 +6,8 @@ struct SettingsView: View {
     @EnvironmentObject private var state: AppState
     @EnvironmentObject private var login: LoginManager
 
+    @State private var rootWarning: String?
+
     var body: some View {
         Form {
             Section("Umum") {
@@ -19,6 +21,9 @@ struct SettingsView: View {
 
                 Toggle("Pindai otomatis saat app dibuka", isOn: $settings.scanOnLaunch)
                 Toggle("Pilih item \"Aman\" secara otomatis", isOn: $settings.autoSelectSafe)
+                Text("Saat mati (default), semua item mulai tanpa centang agar kamu bisa memeriksa dulu.")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
             }
 
             Section("Pembersihan") {
@@ -64,6 +69,16 @@ struct SettingsView: View {
                         Button("Tambah Folder…") { addFolder() }
                         Button("Gunakan Default") { settings.resetRoots() }
                     }
+
+                    if let rootWarning {
+                        Label(rootWarning, systemImage: "exclamationmark.triangle.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.orange)
+                    }
+
+                    Text("Folder di luar home (misalnya di drive eksternal) juga didukung.")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
                 }
             }
 
@@ -96,11 +111,14 @@ struct SettingsView: View {
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = true
         panel.prompt = "Tambahkan"
-        panel.message = "Pilih folder yang berisi project kamu"
+        panel.message = "Pilih folder yang berisi project kamu (boleh di drive eksternal)"
 
         if panel.runModal() == .OK {
+            rootWarning = nil
             for url in panel.urls {
-                settings.addRoot(url)
+                if !settings.addRoot(url) {
+                    rootWarning = "\(Paths.abbreviate(url)) terlalu luas untuk dijadikan folder proyek."
+                }
             }
         }
     }

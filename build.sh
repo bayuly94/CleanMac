@@ -6,17 +6,30 @@ APP_NAME="CleanMac"
 CONFIG="release"
 BUILD_DIR="build"
 APP_DIR="$BUILD_DIR/$APP_NAME.app"
-BIN_DIR="$(swift build -c "$CONFIG" --product "$APP_NAME" --show-bin-path)"
+UNIVERSAL="${UNIVERSAL:-1}"
+VERSION="${VERSION:-1.0.0}"
+BUILD_NUMBER="${BUILD_NUMBER:-1}"
+
+SWIFT_ARGS=(-c "$CONFIG" --product "$APP_NAME")
+if [ "$UNIVERSAL" = "1" ]; then
+    SWIFT_ARGS+=(--arch arm64 --arch x86_64)
+fi
+
+BIN_DIR="$(swift build "${SWIFT_ARGS[@]}" --show-bin-path)"
 BIN_PATH="$BIN_DIR/$APP_NAME"
 
-echo "▸ Build $APP_NAME ($CONFIG)…"
-swift build -c "$CONFIG" --product "$APP_NAME"
+echo "▸ Build $APP_NAME ($CONFIG, universal=$UNIVERSAL)…"
+swift build "${SWIFT_ARGS[@]}"
 
 echo "▸ Menyiapkan bundle…"
 rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/$APP_NAME"
 cp Resources/Info.plist "$APP_DIR/Contents/Info.plist"
+
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP_DIR/Contents/Info.plist" 2>/dev/null || true
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$APP_DIR/Contents/Info.plist" 2>/dev/null || true
+lipo -info "$APP_DIR/Contents/MacOS/$APP_NAME" 2>/dev/null || true
 
 # Icon (opsional): dibuat dari Resources/AppIconSource.jpg lalu dipakai ulang.
 if [ ! -f Resources/AppIcon.icns ] && [ -f Resources/AppIconSource.jpg ] && [ -f Tools/GenerateIcon.swift ]; then
@@ -57,5 +70,9 @@ case "${1:-}" in
     *)
         echo "  Jalankan: ./build.sh run"
         echo "  Pasang  : ./build.sh install"
+        echo ""
+        echo "  Opsi:"
+        echo "    UNIVERSAL=0 ./build.sh     # build arm64 saja (lebih cepat)"
+        echo "    VERSION=1.2.3 BUILD_NUMBER=7 ./build.sh"
         ;;
 esac

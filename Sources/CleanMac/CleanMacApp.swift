@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 @main
 struct CleanMacApp: App {
@@ -44,9 +45,23 @@ struct CleanMacApp: App {
                 Button("Pindai Ulang") { state.rescan() }
                     .keyboardShortcut("r")
                     .disabled(state.scanning)
+                Button("Hentikan Pemindaian") { state.cancelScan() }
+                    .keyboardShortcut(".", modifiers: .command)
+                    .disabled(!state.scanning)
                 Divider()
                 Button("Pilih Semua yang Aman") { state.selectAllSafe() }
                 Button("Batalkan Pilihan") { state.clearSelection() }
+            }
+            CommandMenu("Pilih") {
+                Button("Pilih Semua") { selectAll() }
+                    .keyboardShortcut("a", modifiers: .command)
+                Divider()
+                Button("Item Berikutnya") { state.focusNext(1) }
+                    .keyboardShortcut(.downArrow, modifiers: .command)
+                Button("Item Sebelumnya") { state.focusNext(-1) }
+                    .keyboardShortcut(.upArrow, modifiers: .command)
+                Button("Pilih/Batalkan Item (Spasi)") { state.toggleFocused() }
+                    .disabled(state.focusedID == nil)
             }
         }
 
@@ -55,6 +70,16 @@ struct CleanMacApp: App {
                 .environmentObject(settings)
                 .environmentObject(state)
                 .environmentObject(login)
+        }
+    }
+
+    /// Cmd+A should select all rows, but must keep working inside the search field.
+    @MainActor
+    private func selectAll() {
+        if let responder = NSApp.keyWindow?.firstResponder, responder is NSTextView {
+            NSApp.sendAction(#selector(NSText.selectAll(_:)), to: responder, from: nil)
+        } else {
+            state.selectAllVisible()
         }
     }
 }

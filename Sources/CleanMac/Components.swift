@@ -186,6 +186,8 @@ struct FinderTableHeader: View {
         case .size:
             settings.sortMode = settings.sortMode == .sizeDesc ? .sizeAsc : .sizeDesc
         }
+        // AppState caches the sorted list, so it has to invalidate explicitly.
+        state.refreshSortOrder()
     }
 }
 
@@ -194,20 +196,51 @@ struct FinderTableHeader: View {
 struct FinderTableBody: View {
     @EnvironmentObject private var state: AppState
 
+    @FocusState private var tableFocused: Bool
+
     var body: some View {
         if state.sortedItems.isEmpty {
             EmptyStateView()
         } else {
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(state.sortedItems) { item in
-                        FinderRow(item: item)
-                        Divider().padding(.leading, 14)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(state.sortedItems) { item in
+                            FinderRow(item: item)
+                                .id(item.id)
+                            Divider().padding(.leading, 14)
+                        }
+                    }
+                    .padding(.bottom, 8)
+                }
+                .background(Color(nsColor: .controlBackgroundColor))
+                .focusable()
+                .focusEffectDisabled()
+                .focused($tableFocused)
+                .simultaneousGesture(TapGesture().onEnded { tableFocused = true })
+                .onKeyPress(.space) {
+                    guard tableFocused else { return .ignored }
+                    state.toggleFocused()
+                    return .handled
+                }
+                .onKeyPress(.downArrow) {
+                    guard tableFocused else { return .ignored }
+                    state.focusNext(1)
+                    return .handled
+                }
+                .onKeyPress(.upArrow) {
+                    guard tableFocused else { return .ignored }
+                    state.focusNext(-1)
+                    return .handled
+                }
+                .onChange(of: state.focusedID) { _, id in
+                    guard let id else { return }
+                    withAnimation(.easeInOut(duration: 0.12)) {
+                        proxy.scrollTo(id, anchor: .center)
                     }
                 }
-                .padding(.bottom, 8)
+                .onAppear { tableFocused = true }
             }
-            .background(Color(nsColor: .controlBackgroundColor))
         }
     }
 }
@@ -282,8 +315,23 @@ struct FinderRow: View {
         .padding(.horizontal, 14)
         .frame(height: 30)
         .background(rowBackground)
+        .overlay {
+            if state.focusedID == item.id {
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .strokeBorder(
+                        Color.accentColor.opacity(isSelected ? 0.95 : 0.6),
+                        lineWidth: 1
+                    )
+                    .padding(.horizontal, 3)
+                    .padding(.vertical, 1)
+                    .allowsHitTesting(false)
+            }
+        }
         .contentShape(Rectangle())
-        .onTapGesture { state.toggle(item) }
+        .onTapGesture {
+            state.focusedID = item.id
+            state.toggle(item)
+        }
         .onHover { hovering = $0 }
         .contextMenu {
             Button(isSelected ? "Hapus dari pilihan" : "Tambahkan ke pilihan") {
@@ -291,6 +339,11 @@ struct FinderRow: View {
             }
             Button("Tampilkan di Finder") { state.reveal(item) }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(item.name), \(item.category.title), \(item.sizeText), \(item.safety.label)")
+        .accessibilityValue(isSelected ? "Dipilih" : "Tidak dipilih")
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { state.toggle(item) }
         .help(item.path)
     }
 

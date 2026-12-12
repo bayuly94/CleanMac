@@ -15,7 +15,9 @@ final class AppSettings: ObservableObject {
     init() {
         defaults.register(defaults: [
             "scanOnLaunch": true,
-            "autoSelectSafe": true,
+            // Selecting every "safe" item on first launch could pick tens of GB
+            // before the user has looked at the list, so this is opt-in now.
+            "autoSelectSafe": false,
             "permanentDelete": false,
             "includeDocker": true,
             "includeLargeFiles": true,
@@ -42,10 +44,25 @@ final class AppSettings: ObservableObject {
         projectRoots.map { Paths.expand($0) }.filter { Paths.exists($0) }
     }
 
-    func addRoot(_ url: URL) {
+    @discardableResult
+    func addRoot(_ url: URL) -> Bool {
+        guard Self.isAcceptableRoot(url) else { return false }
         let value = Paths.abbreviate(url)
-        guard !projectRoots.contains(value) else { return }
+        guard !projectRoots.contains(value) else { return true }
         projectRoots.append(value)
+        return true
+    }
+
+    /// Rejects roots that would be too broad to be safe (home, `/`, `/Volumes`, ...).
+    static func isAcceptableRoot(_ url: URL) -> Bool {
+        let path = url.standardizedFileURL.path
+        let denied = [
+            "/", "/Users", "/Volumes", "/System", "/Library", "/Applications",
+            "/private", "/tmp", "/opt", "/usr", "/bin", "/sbin", "/etc", "/var",
+            Paths.home.path
+        ]
+        guard !denied.contains(path) else { return false }
+        return path.split(separator: "/").count >= 2
     }
 
     func removeRoot(_ root: String) {

@@ -111,6 +111,18 @@ struct ContentView: View {
                 .help(state.scanning ? state.status : "Pindai ulang (⌘R)")
                 .accessibilityLabel("Pindai ulang")
 
+                if state.scanning {
+                    Button { state.cancelScan() } label: {
+                        Image(systemName: "xmark.circle")
+                            .font(.system(size: 13, weight: .medium))
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Hentikan pemindaian")
+                    .accessibilityLabel("Hentikan pemindaian")
+                }
+
                 Divider()
                     .frame(height: 16)
                     .padding(.horizontal, 2)
@@ -172,8 +184,13 @@ struct FinderStatusBar: View {
         if state.selected.isEmpty {
             let visible = state.visibleItems
             let visibleSize = visible.reduce(0) { $0 + $1.size }
-            return "\(visible.count) item, \(ByteCount.format(visibleSize)) bisa dibebaskan"
+            var text = "\(visible.count) item • \(ByteCount.format(visibleSize)) dapat dibebaskan"
+            if let scannedAt = state.scannedAt,
+               let relative = DateText.relative(scannedAt) {
+                text += " • dipindai \(relative)"
+            }
+            return text
         }
-        return "\(state.selectedItems.count) dari \(state.items.count) dipilih, \(ByteCount.format(state.selectedSize))"
+        return "\(state.selectedItems.count) dari \(state.items.count) dipilih • \(ByteCount.format(state.selectedSize))"
     }
 }

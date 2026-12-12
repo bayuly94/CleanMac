@@ -2,7 +2,7 @@ import Foundation
 
 enum DockerScanner {
     /// Locates the docker CLI in the usual places, falling back to the login shell PATH.
-    static func dockerExecutable() -> String? {
+    static func dockerExecutable(controller: ScanController? = nil) -> String? {
         let fm = FileManager.default
         let candidates = [
             "/usr/local/bin/docker",
@@ -12,7 +12,7 @@ enum DockerScanner {
         for path in candidates where fm.isExecutableFile(atPath: path) {
             return path
         }
-        let result = Shell.run("/bin/zsh", ["-lc", "command -v docker"], timeout: 8)
+        let result = Shell.run("/bin/zsh", ["-lc", "command -v docker"], timeout: 8, controller: controller)
         let line = result.stdout
             .split(separator: "\n")
             .map { $0.trimmingCharacters(in: .whitespaces) }
@@ -20,13 +20,19 @@ enum DockerScanner {
         return line.isEmpty ? nil : line
     }
 
-    static func scan() -> [CleanItem] {
-        guard let docker = dockerExecutable() else { return [] }
+    static func scan(controller: ScanController? = nil) -> [CleanItem] {
+        guard let docker = dockerExecutable(controller: controller) else { return [] }
 
-        let info = Shell.run(docker, ["info", "--format", "{{.ServerVersion}}"], timeout: 10)
+        let info = Shell.run(
+            docker, ["info", "--format", "{{.ServerVersion}}"],
+            timeout: 10, controller: controller
+        )
         guard info.succeeded else { return [] }
 
-        let df = Shell.run(docker, ["system", "df", "--format", "{{json .}}"], timeout: 15)
+        let df = Shell.run(
+            docker, ["system", "df", "--format", "{{json .}}"],
+            timeout: 15, controller: controller
+        )
         guard df.succeeded else { return [] }
 
         var items: [CleanItem] = []
