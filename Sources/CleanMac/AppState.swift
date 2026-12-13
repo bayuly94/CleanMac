@@ -27,6 +27,7 @@ final class AppState: ObservableObject {
     private var scanController: ScanController?
     private var scanID = UUID()
     private var didStart = false
+    private var terminationObserver: NSObjectProtocol?
 
     // Derived list cache: recomputing filters and sorts on every SwiftUI render
     // showed up in profiles once the list grew past a few dozen rows.
@@ -37,6 +38,16 @@ final class AppState: ObservableObject {
 
     init(settings: AppSettings) {
         self.settings = settings
+        // Quitting mid-scan must not leave du/find running as orphan processes.
+        terminationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.cancelScan()
+            }
+        }
     }
 
     // MARK: - Derived data

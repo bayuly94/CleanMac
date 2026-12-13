@@ -41,6 +41,10 @@ bar di bawah.
 - **Auto start** — opsi **Jalankan CleanMac saat login** hanya ada di
   **Pengaturan** (⌘,). App menulis LaunchAgent di
   `~/Library/LaunchAgents/com.bayu.cleanmac.loginitem.plist`.
+- **Keluar dengan konfirmasi** — menutup jendela atau menekan ⌘Q menampilkan
+  dialog konfirmasi. Setelah dikonfirmasi app benar-benar berhenti: tidak ada
+  proses background dan tidak ada ikon di menu bar. Pilih **Batal** untuk tetap
+  membuka app.
 - **Aman secara default** — item dipindahkan ke **Trash**, bukan dihapus
   permanen. Banner hasil menawarkan **Kosongkan Trash** karena ruang disk baru
   benar-benar bebas setelah Trash dikosongkan.

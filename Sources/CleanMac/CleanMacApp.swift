@@ -3,6 +3,8 @@ import AppKit
 
 @main
 struct CleanMacApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @Environment(\.openWindow) private var openWindow
     @StateObject private var settings: AppSettings
     @StateObject private var state: AppState
     @StateObject private var login: LoginManager
@@ -29,7 +31,7 @@ struct CleanMacApp: App {
     }
 
     var body: some Scene {
-        WindowGroup {
+        WindowGroup(id: "main") {
             ContentView()
                 .environmentObject(state)
                 .environmentObject(settings)
@@ -40,7 +42,10 @@ struct CleanMacApp: App {
         .defaultSize(width: 1200, height: 720)
         .windowResizability(.contentMinSize)
         .commands {
-            CommandGroup(replacing: .newItem) {}
+            CommandGroup(replacing: .newItem) {
+                Button("Buka Jendela") { openWindow(id: "main") }
+                    .keyboardShortcut("n")
+            }
             CommandMenu("Pindai") {
                 Button("Pindai Ulang") { state.rescan() }
                     .keyboardShortcut("r")
